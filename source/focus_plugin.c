@@ -209,6 +209,18 @@ static volatile uint32_t adj_at, adj_shown, cfg_dirty, mon_at, mon_seen;
 static const char *const IND_NAMES[] = { "Auto Hide", "Always" };
 static uint8_t part_prev;
 void ini_save(void);
+// Ranged weapons, learned while playing: each weapon class has its own hunter vtable, and only gunners reach the
+// aim hook with their own weapon (mode 1 = cannon and mode 2 = ballista are left out, melee hunters use those).
+static volatile uint32_t gunner_vt[4];              // light bowgun, heavy bowgun, bow (+1 spare)
+static bool is_gunner(uint32_t pl) {
+    uint32_t vt = LD32(pl);
+    for (int i = 0; i < 4; i++) if (vt && gunner_vt[i] == vt) return true;
+    return false;
+}
+static void learn_gunner(uint32_t pl) {
+    if (is_gunner(pl)) return;
+    for (int i = 0; i < 4; i++) if (!gunner_vt[i]) { gunner_vt[i] = LD32(pl); return; }
+}
 static uint32_t orig_menu;
 static volatile uint32_t menu_run_at, menu_run_seen;
 static uint32_t orig_aim;
@@ -741,7 +753,7 @@ static uint32_t hook_a(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
                     S.part = (uint8_t)((S.part + ((hit & PAD_LEFT) ? 1u : PART_COUNT - 1u)) % PART_COUNT);
                     part_shown_at = counter_low(); part_shown = 1;
                 }
-            } else if ((aiming || idle) && !S.dpad_off && (hit & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT))) {
+            } else if (is_gunner(pl) && (aiming || idle) && !S.dpad_off && (hit & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT))) {
                 adj_horiz = (hit & (PAD_LEFT | PAD_RIGHT)) ? 1u : 0u;
                 if ((hit & PAD_UP) && S.vaim_adj < ADJ_COUNT - 1u) S.vaim_adj++;
                 if ((hit & PAD_DOWN) && S.vaim_adj > 0) S.vaim_adj--;
@@ -786,12 +798,17 @@ static uint32_t hook_menu(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     return ((Fn4)P(orig_menu))(a, b, c, d);
 }
 
+// Ranged weapons: hold R and push the stick = walk freely while charging; let R go = face the target at once.
+static uint32_t r_off_at, r_off_seen;
+static bool r_snap(void) { return r_off_seen && counter_low() - r_off_at < 250u * TICKS_PER_MS; }
+
 // aim hook: runs only while the local or a remote hunter is aiming a ranged weapon.
 // With focus on in Monster mode, tilt the aim up / down toward the target (yaw is handled by hook 1 / 2).
 static uint32_t hook_aim(uint32_t pl, uint32_t mode, uint32_t c, uint32_t d) {
     uint32_t ret = ((Fn4)P(orig_aim))(pl, mode, c, d);
     if (!is_local(pl)) return ret;
     aim_at = counter_low(); aim_seen = 1;                            // "aiming" for the D-pad and yaw adjust
+    if (mode != 1 && mode != 2) learn_gunner(pl);
     static uint32_t logged;
     if (!(logged & 1u)) { logged |= 1u; DBG("[focus-mode] aim hook running (mode=%u)", mode); }
     if (S.dir != 1 || mode == 2) return ret;                          // mode 2 = ballista
@@ -799,13 +816,14 @@ static uint32_t hook_aim(uint32_t pl, uint32_t mode, uint32_t c, uint32_t d) {
     float dx = g_tp[0] - *(volatile float *)P(pl + PL_POS_X);
     float dz = g_tp[2] - *(volatile float *)P(pl + PL_POS_Z);
     // Left stick pushed: the game moves and turns the hunter freely; the lock pulls back when it is released.
-    bool walking = (int16_t)LD16(pl + 0x1000u + 1040u) > 49;
+    bool snap = r_snap() && is_gunner(pl);
+    bool walking = !snap && (int16_t)LD16(pl + 0x1000u + 1040u) > 49;
     // Left / right. While aiming the game turns the hunter here (yaw +0x14a0) and the aim camera follows,
     // so write both (MHGURecomp mousecam.c does the same for the mouse). Eased, with the D-pad offset.
     uint32_t want_yaw = yaw_bams(dx, dz) - (uint32_t)(((int32_t)S.haim_adj - 10) * 182);   // + = right
     uint32_t cur_yaw = LD16(pl + PL_AIM_YAW);
     int32_t turn = (int16_t)(uint16_t)(want_yaw - cur_yaw);
-    if (turn > 6 || turn < -6) turn /= 4;
+    if (!snap && (turn > 6 || turn < -6)) turn /= 4;
     if (walking) turn = 0;
     uint32_t new_yaw = (cur_yaw + (uint32_t)turn) & 0xFFFFu;
     if (!walking) {
@@ -840,7 +858,7 @@ static uint32_t hook_aim(uint32_t pl, uint32_t mode, uint32_t c, uint32_t d) {
 
 // Dodge and dash keep the direction the player chose. Drawn dashes (also Adept / Valor) are weapon actions, so
 // they cannot be told apart by action type; the buttons tell them apart instead.
-//   starts: B pressed      ends: X or A pressed, or back to idle / walking
+//   starts: B pressed      ends: X, A or R pressed, R let go, or back to idle / walking
 // Pad word bits as in MHGURecomp docs/GAME-ACTIONS.md: X 0x1000, A 0x2000, B 0x4000.
 #define PAD_X 0x1000u
 #define PAD_A 0x2000u
@@ -848,9 +866,10 @@ static uint32_t hook_aim(uint32_t pl, uint32_t mode, uint32_t c, uint32_t d) {
 static uint32_t ev_prev, ev_at;
 static bool evading;
 static bool evade_update(uint32_t pl) {
-    uint32_t pad = get_pad_bits(), hit = pad & ~ev_prev, now = counter_low();
+    uint32_t pad = get_pad_bits(), hit = pad & ~ev_prev, let_go = ev_prev & ~pad, now = counter_low();
     ev_prev = pad;
-    if (hit & (PAD_X | PAD_A)) evading = false;                              // attacking: focus again
+    if (let_go & PAD_R) { r_off_at = now; r_off_seen = 1; }
+    if ((hit & (PAD_X | PAD_A | PAD_R)) || (let_go & PAD_R)) evading = false;   // R let go: charge release                              // attacking: focus again
     if (hit & PAD_B) { evading = true; ev_at = now; }
     else if (evading && now - ev_at > 200u * TICKS_PER_MS) {
         uint32_t st = LD16(pl + PL_ACT_ST) & 0x7FFFu;
@@ -870,6 +889,11 @@ static uint32_t hook_b(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     bool evade = evade_update(a);                       // before the ZL / ZR check so no press is missed
     if (LD32(a + PL_PAD_BITS) & 0xC00u) return ret;
     if (evade) { G.facing28 = LD16(a + PL_FACING); turn_vel = 0; return ret; }
+    bool gun = is_gunner(a);
+    if (gun && (get_pad_bits() & PAD_R) && (int16_t)LD16(a + 0x1000u + 1040u) > 49) {   // charging on the move
+        G.facing28 = LD16(a + PL_FACING); turn_vel = 0;
+        return ret;
+    }
     uint32_t tmp;
     if (!aim_core(a, &tmp)) return ret;
     uint32_t v   = (uint32_t)(int32_t)(int16_t)LD16(a + 0x1000u + 1040u);
@@ -883,6 +907,7 @@ static uint32_t hook_b(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
         if ((int32_t)v > 49) { G.facing28 = LD16(a + PL_FACING); return ret; }
         write_new = true;
     } else return ret;
+    if (gun && r_snap()) { tmp = G.cam48 & 0xFFFFu; G.facing28 = tmp; turn_vel = 0; }   // shot leaves toward the target
     if (write_new) { ST32(a + PL_FACING, tmp); ST32(a + 0x1000u + 1184u, tmp); }
     return ret;
 }
@@ -1609,7 +1634,7 @@ static int pl_describe_row(void *ud, uint32_t lang, uint32_t row, PurpleRow *out
         out->kind = 0;
         if (row == 22) {
             out->label = "D-Pad Aim Adjust";
-            out->desc  = "While aiming or standing still: D-pad adjusts the gunner aim.";
+            out->desc  = "Ranged weapons only (after aiming once): aiming or standing still.";
             out->choices = SHOW_NAMES; out->choice_count = 2;
         } else {
             out->label = "Part Indicator";
