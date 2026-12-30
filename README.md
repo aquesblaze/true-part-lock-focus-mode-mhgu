@@ -1,125 +1,193 @@
-# True Focus Mode (MHGU)
+# True Focus Mode — MHGU
+
+[Bahasa Indonesia](#bahasa-indonesia) · [English](#english)
+
+---
 
 ## Bahasa Indonesia
 
-Plugin Focus Mode untuk **Monster Hunter Generations Ultimate (MHGU) Recomp**.
+Mod plugin (.nro) untuk **Monster Hunter Generations Ultimate 1.4.0** yang menambahkan *Focus Mode*: hunter mengarah ke kamera atau ke part monster yang dipilih.
 
-Mod ini menambahkan mode fokus yang mengarahkan hadap karakter lokal ke arah kamera:
-- **Instant Focus**: tekan tombol yang dipilih untuk menjaga fokus aktif selama `DurationMs`.
-- **Manual Focus**: gunakan tombol yang dipilih untuk fokus (dengan crosshair), dengan dua metode:
-  - **Hold**: tahan tombol untuk menjaga fokus tetap aktif.
-  - **Toggle**: tekan sekali untuk aktif, tekan lagi untuk nonaktif.
-
-Saat fokus aktif, arah hadap karakter lokal akan diputar ke arah yaw kamera dengan kecepatan putar terbatas, hanya saat pemain sedang dalam quest/hunt dan tidak sedang melakukan aksi lain.
-
-### Opsi mod / pengaturan
-
-- Baris Mod Options:
-  - `Instant Focus` (On/Off): aktif/nonaktifkan instant focus
-  - `Instant Focus Button` (`L` / `ZL`): tombol untuk instant focus (harus sama dengan tombol Focus Lock native di dalam game)
-  - `Manual Focus` (On/Off): aktif/nonaktifkan manual focus
-  - `Manual Focus Button` (`ZL` / `ZR` / `L` / `R`): tombol untuk manual focus
-  - `Manual Focus Mode` (`Hold` / `Toggle`): perilaku tombol (`Hold` = aktif saat ditahan, `Toggle` = tekan sekali on/off)
-  - `Crosshair` (`Plus` / `Circle`): gaya crosshair yang ditampilkan saat manual focus aktif
-  - `Crosshair Size` (`50%` - `200%`): ukuran crosshair
-  - `Crosshair Color` (`Cream` / `Red` / `Orange` / `Yellow` / `Green` / `Cyan` / `Blue` / `Purple`): warna crosshair
-  - `Crosshair Opacity` (`10%` - `100%`): transparansi crosshair
-- Saat `Instant Focus` atau `Manual Focus` dimatikan, opsi turunannya akan abu-abu/disabled di menu (Purple-lib API v5+).
-- Instant Focus dan Manual Focus tidak bisa menggunakan tombol yang sama pada waktu bersamaan (mode lain akan otomatis disesuaikan saat terjadi konflik).
-- File pengaturan: `savedata:/focus_mode_merged.ini` (`TimedEnabled`, `TimedButton`, `HoldEnabled`, `HoldButton`, `HoldMode`, `CrosshairStyle`, `CrosshairSize`, `CrosshairColor`, `CrosshairOpacity`, `DurationMs`)
-- File pengaturan dibuat saat pertama kali dijalankan dan ditulis ulang saat pengaturan berubah.
-- Untuk kompatibilitas lama, key `Enabled` (jika ada) akan berlaku untuk kedua mode kecuali dioverride oleh `TimedEnabled`/`HoldEnabled`.
+### Fitur
+- Focus manual (tahan/toggle) dan Instant Focus
+- Focus ke monster terpilih (Target Cam): Head, Body, atau Tail
+- Penanda part, ikon part, dan notifikasi FOCUS
+- Bantuan bidik senjata jarak jauh (vertikal dan horizontal)
+- Dodge (B) tidak tertarik ke monster
+- Menu pengaturan di dalam game (Purple-lib)
 
 ### Kebutuhan
+- MHGU 1.4.0 (MHGU Recomp atau loader yang mendukung plugin Forge)
+- Forge
+- Purple-lib (untuk menu)
 
-- Pasang mod **PurpleLib** agar bisa mengakses dan mengatur opsi mod di dalam game.
+### Pemasangan
+Salin `.nro` ke folder plugin mod, misalnya `mods/<nama-mod>/romfs/nativeNX/plugins/`, lalu aktifkan Purple-lib.
 
-### Diuji pada
+### Build
+```
+pip install ziglang
+sh build.sh
+```
+Di Android (Termux):
+```
+pkg install zig python
+Z=zig sh build.sh
+```
+Hasil: `focus_mode_merged_src.nro`.
 
-- MHGU Recomp Android (oleh Khorne)
+### Cara pakai focus monster
+1. Pilih monster dengan tombol Target Cam.
+2. Set **Focus Direction** ke **Monster**.
+3. Aktifkan focus dengan tombol Manual Focus.
+
+### Penjelasan menu
+| Menu | Pilihan (default) | Fungsi |
+|---|---|---|
+| Focus Direction | Camera / Monster (**Camera**) | Menghadap arah kamera atau monster terpilih |
+| Manual Focus | On / Off (**On**) | Mengaktifkan focus manual |
+| Manual Focus Button | ZL, ZR, L, R (**ZL**) | Tombol focus manual |
+| Manual Focus Mode | Hold / Toggle (**Hold**) | Ditahan, atau sekali tekan on/off |
+| Instant Focus | On / Off (**On**) | Focus sesaat (durasi default 1 detik). Otomatis off di mode Monster |
+| Instant Focus Button | L / ZL (**L**) | Tombol Instant Focus |
+| Part: Target | Body, Head, Tail (**Body**) | Part yang dituju |
+| Part: Switch Button | Off, L3, R3, L + Dpad Kiri/Kanan (**L + Dpad**) | Ganti part |
+| Part Icon: Display | Auto Hide / Always (**Auto Hide**) | Kapan ikon part tampil |
+| Part Icon: X / Y | 1–100 (**50 / 12**) | Posisi ikon |
+| Part Icon: Size | 10–100% (**100%**) | Ukuran ikon |
+| Crosshair: Show | On / Off (**On**) | Crosshair; di mode Monster menempel di part |
+| Crosshair: Style | Plus / Circle (**Plus**) | Bentuk |
+| Crosshair: Size | 50–200% (**100%**) | Ukuran |
+| Crosshair: Color | Cream, Red, Orange, Yellow, Green, Cyan, Blue, Purple (**Cream**) | Warna |
+| Crosshair: Opacity | 10–100% (**100%**) | Transparansi |
+| Gunner: Vertical Aim | On / Off (**On**) | Bidikan naik/turun ke part |
+| Gunner: Aim Lock | Free On Input / Always (**Free**) | Free: menggeser bidikan melepas kuncian |
+| Gunner: R-Hold Lock | On / Off (**On**) | Kunci kamera saat R ditahan |
+| Gunner: Vertical Adjust | -10 sampai +10 (**0**) | Koreksi atas/bawah (derajat) |
+| Gunner: Horizontal Adjust | -10 sampai +10 (**0**) | Koreksi kiri/kanan (derajat) |
+| Gunner: D-Pad Adjust | On / Off (**On**) | Ubah koreksi lewat D-pad |
+| Notice: Show | On / Off (**On**) | Notifikasi FOCUS. Kuning = tidak ada target |
+| Notice: X / Y | 1–100 (**50 / 3**) | Posisi notifikasi |
+| Notice: Size | 10–100% (**100%**) | Ukuran notifikasi |
+
+Menu Crosshair bergantung pada Manual Focus. Pengaturan tersimpan di `savedata:/focus_mode_merged.ini`.
+
+### Kontrol
+| Tombol | Fungsi |
+|---|---|
+| L + D-pad Kiri/Kanan | Ganti part |
+| D-pad | Koreksi bidikan (senjata ranged, diam, tidak membidik) |
+| B | Dodge bebas dari focus; kembali saat X, A, R, atau diam |
+| R ditahan + analog (ranged) | Bergerak bebas |
+
+Senjata ranged baru dikenali setelah **membidik sekali**.
+
+### Keterbatasan
+- Posisi Head dan Tail **diperkirakan** dari kerangka monster, bisa meleset pada monster tertentu.
+- Tembakan bowgun setelah bergerak saat membidik dengan R ditahan **masih bisa meleset**.
+- Bow dan bowgun belum bisa dibedakan sepenuhnya.
+- Tanpa mode bidik, arah panah/peluru tidak naik atau turun.
+- Fungsi asli D-pad dan L tidak diblokir.
+
+### Kredit
+- True Focus Mode (mod dasar): *isi nama pembuat asli*
+- Metode membaca target monster: [hafidzmaulana/MHGURecomp-FocusCamera](https://github.com/hafidzmaulana/MHGURecomp-FocusCamera) (MIT, lihat `THIRD_PARTY_LICENSE`)
+- Riset memori game: [MHGURecomp](https://github.com/morerokk/MHGURecomp)
+- Menu: Purple-lib
+
+Mod penggemar tidak resmi, tidak berafiliasi dengan Capcom atau Nintendo.
 
 ---
 
 ## English
 
-Focus Mode plugin for **Monster Hunter Generations Ultimate (MHGU) Recomp**.
+A plugin mod (.nro) for **Monster Hunter Generations Ultimate 1.4.0** that adds a *Focus Mode*: the hunter faces the camera or a chosen monster part.
 
-This mod adds a camera-facing focus mode for the local player:
-- **Instant Focus**: press the selected button to keep focus on for `DurationMs`.
-- **Manual Focus**: use the selected button for focus (with crosshair), with two methods:
-  - **Hold**: hold the button to keep focus on while held.
-  - **Toggle**: press once to turn focus on, press again to turn it off.
+### Features
+- Manual (hold/toggle) and Instant Focus
+- Focus on the Target Cam monster: Head, Body or Tail
+- Part marker, part icons and a FOCUS notice
+- Ranged aim assist (vertical and horizontal)
+- Dodging (B) is not pulled toward the monster
+- In-game settings menu (Purple-lib)
 
-When focus is active, the local player's facing is turned toward camera yaw with a limited turn rate, only when the player is in a hunt and not busy with another action.
+### Requirements
+- MHGU 1.4.0 (MHGU Recomp or a loader that runs Forge plugins)
+- Forge
+- Purple-lib (for the menu)
 
-### Mod options / settings
+### Install
+Copy the `.nro` into your mod's plugin folder, for example `mods/<mod-name>/romfs/nativeNX/plugins/`, and enable Purple-lib.
 
-- Mod Options rows:
-  - `Instant Focus` (On/Off): enable/disable instant focus
-  - `Instant Focus Button` (`L` / `ZL`): button used for instant focus (must match the in-game native Focus Lock button)
-  - `Manual Focus` (On/Off): enable/disable manual focus
-  - `Manual Focus Button` (`ZL` / `ZR` / `L` / `R`): button used for manual focus
-  - `Manual Focus Mode` (`Hold` / `Toggle`): hold behavior (`Hold` = active while held, `Toggle` = press once on/off)
-  - `Crosshair` (`Plus` / `Circle`): crosshair style shown while manual focus is active
-  - `Crosshair Size` (`50%` - `200%`): crosshair size
-  - `Crosshair Color` (`Cream` / `Red` / `Orange` / `Yellow` / `Green` / `Cyan` / `Blue` / `Purple`): crosshair color
-  - `Crosshair Opacity` (`10%` - `100%`): crosshair opacity
-- When `Instant Focus` or `Manual Focus` is turned off, its child options are grayed out/disabled in the menu (Purple-lib API v5+).
-- Instant and manual focus cannot use the same button at the same time (the other mode is auto-adjusted when a conflict is selected).
-- Settings file: `savedata:/focus_mode_merged.ini` (`TimedEnabled`, `TimedButton`, `HoldEnabled`, `HoldButton`, `HoldMode`, `CrosshairStyle`, `CrosshairSize`, `CrosshairColor`, `CrosshairOpacity`, `DurationMs`)
-- The settings file is created on first start and rewritten when a setting changes.
-- For backward compatibility, the old `Enabled` key (if present) applies to both modes unless overridden by `TimedEnabled`/`HoldEnabled`.
-
-### Requirement
-
-- Install the **PurpleLib** mod to access and configure the mod options in-game.
-
-### Tested on
-
-- MHGU Recomp Android (by Khorne)
-
-## Project structure
-
-```text
-.
-├── README.md
-└── source/
-    ├── build.sh
-    ├── exports.map
-    ├── focus_plugin.c
-    ├── header.s
-    ├── host_test.c
-    ├── make_nro.py
-    └── nro.ld
+### Build
 ```
-
-## Build
-
-Requirements:
-- Python 3
-- Zig (`zig` binary), or the `ziglang` Python package
-
-Build from the `source/` directory:
-
-```sh
-cd source
+pip install ziglang
 sh build.sh
 ```
-
-The script compiles with Zig (`arm-linux-musleabi`, Cortex-A15/NEON) and packs the ELF into an NRO using `make_nro.py`.
-
-Output:
-- `source/obj/focus_mode.elf`
-- `source/focus_mode_merged_src.nro`
-
-If `zig` is not installed but `ziglang` is available in a Python environment:
-
-```sh
-cd source
-Z="/path/to/python -m ziglang" sh build.sh
+On Android (Termux):
 ```
+pkg install zig python
+Z=zig sh build.sh
+```
+Output: `focus_mode_merged_src.nro`.
 
-## Notes
+### Using monster focus
+1. Select a monster with the Target Cam button.
+2. Set **Focus Direction** to **Monster**.
+3. Activate focus with the Manual Focus button.
 
-- Source reconstructed/merged from the shipped `focus_mode_merged6_ini.nro` behavior (see comments in `source/focus_plugin.c`).
-- The custom R3 lock-on hook, lock-hint icon drawing, and old ZL/R3 remap leftovers from the original binary are intentionally not carried over.
+### Menu
+| Setting | Choices (default) | What it does |
+|---|---|---|
+| Focus Direction | Camera / Monster (**Camera**) | Face the camera or the selected monster |
+| Manual Focus | On / Off (**On**) | Enables manual focus |
+| Manual Focus Button | ZL, ZR, L, R (**ZL**) | Button for manual focus |
+| Manual Focus Mode | Hold / Toggle (**Hold**) | Hold, or press once for on/off |
+| Instant Focus | On / Off (**On**) | Short focus (1 s by default). Off in Monster mode |
+| Instant Focus Button | L / ZL (**L**) | Button for Instant Focus |
+| Part: Target | Body, Head, Tail (**Body**) | Part to face |
+| Part: Switch Button | Off, L3, R3, L + Left/Right D-pad (**L + D-pad**) | Changes part |
+| Part Icon: Display | Auto Hide / Always (**Auto Hide**) | When the part icons show |
+| Part Icon: X / Y | 1–100 (**50 / 12**) | Icon position |
+| Part Icon: Size | 10–100% (**100%**) | Icon size |
+| Crosshair: Show | On / Off (**On**) | Crosshair; sits on the part in Monster mode |
+| Crosshair: Style | Plus / Circle (**Plus**) | Shape |
+| Crosshair: Size | 50–200% (**100%**) | Size |
+| Crosshair: Color | Cream, Red, Orange, Yellow, Green, Cyan, Blue, Purple (**Cream**) | Color |
+| Crosshair: Opacity | 10–100% (**100%**) | Opacity |
+| Gunner: Vertical Aim | On / Off (**On**) | Tilts the aim up/down to the part |
+| Gunner: Aim Lock | Free On Input / Always (**Free**) | Free: moving the aim releases the lock |
+| Gunner: R-Hold Lock | On / Off (**On**) | Locks the camera while R is held |
+| Gunner: Vertical Adjust | -10 to +10 (**0**) | Up/down correction (degrees) |
+| Gunner: Horizontal Adjust | -10 to +10 (**0**) | Left/right correction (degrees) |
+| Gunner: D-Pad Adjust | On / Off (**On**) | Change corrections with the D-pad |
+| Notice: Show | On / Off (**On**) | FOCUS notice. Yellow = no target |
+| Notice: X / Y | 1–100 (**50 / 3**) | Notice position |
+| Notice: Size | 10–100% (**100%**) | Notice size |
+
+Crosshair settings depend on Manual Focus. Settings are saved to `savedata:/focus_mode_merged.ini`.
+
+### Controls
+| Input | Action |
+|---|---|
+| L + D-pad Left/Right | Change part |
+| D-pad | Aim correction (ranged weapon, standing, not aiming) |
+| B | Dodge free of focus; returns on X, A, R or when idle |
+| Hold R + stick (ranged) | Move freely |
+
+A ranged weapon is recognised after you **aim with it once**.
+
+### Known limitations
+- Head and Tail positions are **estimated** from the monster skeleton and may be off on some monsters.
+- Bowgun shots can **still miss** after moving while aiming with R held.
+- Bow and bowgun are not fully told apart.
+- Outside aim mode, shots are not tilted up or down.
+- The game's own D-pad and L functions are not blocked.
+
+### Credits
+- True Focus Mode (base mod): *add the original author*
+- Monster target method: [hafidzmaulana/MHGURecomp-FocusCamera](https://github.com/hafidzmaulana/MHGURecomp-FocusCamera) (MIT, see `THIRD_PARTY_LICENSE`)
+- Game memory research: [MHGURecomp](https://github.com/morerokk/MHGURecomp)
+- Menu: Purple-lib
+
+Unofficial fan mod, not affiliated with Capcom or Nintendo.
