@@ -84,13 +84,15 @@ Senjata ranged baru dikenali setelah **membidik sekali**.
 
 ### Keterbatasan
 - Posisi Head dan Tail **diperkirakan** dari kerangka monster, bisa meleset pada monster tertentu.
+- Jika bidikan **terlalu tinggi atau rendah** dari part yang dilock, kalibrasi dengan **D-pad Atas/Bawah** saat hunter diam dan tidak membidik (khusus senjata jarak jauh, setelah pernah membidik sekali). Ini mengoreksi arah bidikan, bukan posisi penanda lock.
 - Tembakan bowgun setelah bergerak saat membidik dengan R ditahan **masih bisa meleset**.
 - Bow dan bowgun belum bisa dibedakan sepenuhnya.
 - Tanpa mode bidik, arah panah/peluru tidak naik atau turun.
 - Fungsi asli D-pad dan L tidak diblokir.
 
 ### Kredit
-- True Focus Mode (mod dasar): *isi nama pembuat asli*
+- Implementasi Part Lock Focus Mode: aquesblaze
+- True Focus Mode (mod dasar): Moching Ramon (FB)
 - Metode membaca target monster: [hafidzmaulana/MHGURecomp-FocusCamera](https://github.com/hafidzmaulana/MHGURecomp-FocusCamera) (MIT, lihat `THIRD_PARTY_LICENSE`)
 - Riset memori game: [MHGURecomp](https://github.com/morerokk/MHGURecomp)
 - Menu: Purple-lib
@@ -179,13 +181,15 @@ A ranged weapon is recognised after you **aim with it once**.
 
 ### Known limitations
 - Head and Tail positions are **estimated** from the monster skeleton and may be off on some monsters.
+- If your aim is **too high or too low** for the locked part, calibrate it with **D-pad Up/Down** while the hunter is standing still and not aiming (ranged weapons only, after aiming once). This corrects the aim, not the position of the lock marker.
 - Bowgun shots can **still miss** after moving while aiming with R held.
 - Bow and bowgun are not fully told apart.
 - Outside aim mode, shots are not tilted up or down.
 - The game's own D-pad and L functions are not blocked.
 
 ### Credits
-- True Focus Mode (base mod): *add the original author*
+- Part Lock Focus Mode implementation: aquesblaze
+- True Focus Mode (base mod): Moching Ramon (FB)
 - Monster target method: [hafidzmaulana/MHGURecomp-FocusCamera](https://github.com/hafidzmaulana/MHGURecomp-FocusCamera) (MIT, see `THIRD_PARTY_LICENSE`)
 - Game memory research: [MHGURecomp](https://github.com/morerokk/MHGURecomp)
 - Menu: Purple-lib
