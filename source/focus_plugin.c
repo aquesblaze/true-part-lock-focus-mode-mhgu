@@ -153,6 +153,8 @@ static struct {
     uint8_t  ch_off;     // 1 = crosshair hidden
     uint8_t  part;       // 0 body, 1 head, 2 tail
     uint8_t  part_btn;   // index into PART_BTNS (default L3)
+    uint8_t  rhold_off;              // gunner: no camera lock while R is held
+    uint8_t  lock_always;            // gunner: keep pulling the aim to the part even against input
     uint8_t  dpad_off, ind_always;  // D-pad up/down adjust off; part indicator always visible
     uint8_t  vaim_off, vaim_adj, haim_adj;   // adjust index, 10 = 0 degrees    // gunner vertical aim off; adjust index (10 = 0 deg)
     uint8_t  note_x, note_y, note_size, part_x, part_y, part_size;
@@ -209,6 +211,26 @@ static volatile uint32_t adj_at, adj_shown, cfg_dirty, mon_at, mon_seen;
 static const char *const IND_NAMES[] = { "Auto Hide", "Always" };
 static uint8_t part_prev;
 void ini_save(void);
+static bool r_moving(uint32_t pl);                   // R held and left stick pushed: focus fully off
+static uint32_t relock;                              // set while off, so the lock snaps back when you stop
+static uint32_t aim_mode;                            // last mode seen by the aim hook (0 = bowgun, 3 = bow)
+static bool r_snap(void);
+// Shot without aim mode: the arrow leaves along the hunter's facing, so on R release set it straight at the
+// target (no easing), whatever the hunter is doing, including walking. Includes the horizontal adjust.
+static bool release_face(uint32_t pl);
+#define PAD_X 0x1000u
+#define PAD_A 0x2000u
+#define PAD_B 0x4000u
+static uint32_t face_part(uint32_t pl);
+static uint32_t face_part_value(uint32_t pl);
+static bool may_face(uint32_t pl);
+static bool aim_camera_at_target(uint32_t pl);
+static volatile uint32_t rlock_at, rlock_seen;      // last time the R-hold lock steered the camera
+static bool rlock_active(void);
+// Aiming by holding R (hunter still visible) may not go through the aim hook, so steer from the per-update hook.
+static void r_hold_lock(uint32_t pl);
+static volatile uint32_t aim_free;                  // the player moved the aim: lock released for this aim
+static const char *const LOCK_NAMES[] = { "Free On Input", "Always" };
 // Ranged weapons, learned while playing: each weapon class has its own hunter vtable, and only gunners reach the
 // aim hook with their own weapon (mode 1 = cannon and mode 2 = ballista are left out, melee hunters use those).
 static volatile uint32_t gunner_vt[4];              // light bowgun, heavy bowgun, bow (+1 spare)
@@ -740,7 +762,7 @@ static uint32_t hook_a(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     if ((int16_t)LD16(pl + PL_HUNT) > 0 && (LD8(pl + PL_STATE_FLAG) & 1u)) {
         {   // D-pad, newly pressed buttons only.
             //   L + Left / Right : switch part
-            //   D-pad alone      : gunner aim adjust, while aiming or standing still
+            //   D-pad alone      : gunner aim adjust, standing still and not aiming
             uint32_t pad = get_pad_bits();
             uint32_t hit = pad & ~dpad_prev;
             dpad_prev = pad;
@@ -752,8 +774,9 @@ static uint32_t hook_a(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
                 if (S.dir == 1 && S.part_btn == 3 && (hit & (PAD_LEFT | PAD_RIGHT))) {
                     S.part = (uint8_t)((S.part + ((hit & PAD_LEFT) ? 1u : PART_COUNT - 1u)) % PART_COUNT);
                     part_shown_at = counter_low(); part_shown = 1;
+                    aim_free = 0;
                 }
-            } else if (is_gunner(pl) && (aiming || idle) && !S.dpad_off && (hit & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT))) {
+            } else if (S.dir == 1 && is_gunner(pl) && !aiming && idle && !S.dpad_off && (hit & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT))) {
                 adj_horiz = (hit & (PAD_LEFT | PAD_RIGHT)) ? 1u : 0u;
                 if ((hit & PAD_UP) && S.vaim_adj < ADJ_COUNT - 1u) S.vaim_adj++;
                 if ((hit & PAD_DOWN) && S.vaim_adj > 0) S.vaim_adj--;
@@ -787,6 +810,7 @@ static uint32_t hook_a(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
         g_hud_at = now;
     }
     g_hud_on = r;
+    if (r) { r_hold_lock(pl); release_face(pl); }
     return r;
 }
 
@@ -800,19 +824,172 @@ static uint32_t hook_menu(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
 
 // Ranged weapons: hold R and push the stick = walk freely while charging; let R go = face the target at once.
 static uint32_t r_off_at, r_off_seen;
-static bool r_snap(void) { return r_off_seen && counter_low() - r_off_at < 250u * TICKS_PER_MS; }
+static bool r_snap(void) { return r_off_seen && counter_low() - r_off_at < 450u * TICKS_PER_MS; }
+static bool release_face(uint32_t pl) {
+    if (!r_snap() || !g_hud_on) return false;                                        // focus must be on
+    if (aim_seen && counter_low() - aim_at < 150u * TICKS_PER_MS) return false;      // aim mode: hook_aim does it
+    bool gun = is_gunner(pl);
+    if (!gun && (LD16(pl + PL_ACT_ST) & 0x7FFFu) != 16u) return false;               // else weapon actions only
+    uint32_t yaw = G.cam48;
+    if (gun && S.dir == 1) yaw -= (uint32_t)(((int32_t)S.haim_adj - 10) * 182);
+    yaw &= 0xFFFFu;
+    ST32(pl + PL_FACING, yaw);
+    ST32(pl + PL_AIM_YAW, yaw);
+    G.facing28 = yaw; turn_vel = 0;
+    return true;
+}
+
+// The game walks the hunter the way it faces, so forcing the facing while the left stick is pushed would only
+// let the hunter walk at the monster. Face the part when standing, and for a moment when a shot is fired.
+static bool may_face(uint32_t pl) {
+    static uint32_t fire_at, fired, prev;
+    uint32_t now = counter_low(), pad = get_pad_bits();
+    if (pad & ~prev & (PAD_X | PAD_A)) { fire_at = now; fired = 1; }
+    {   // diagnostics: every new button while R is held, to find the fire button and the hunter's direction then
+        static uint32_t lines;
+        uint32_t hit = pad & ~prev & 0xFFFFu;
+        if (hit && (pad & PAD_R) && lines < 150u) {
+            lines++;
+            DBG("[focus-mode] PRESS hit=%04x pad=%04x stick=%d yaw=%04x", hit, pad,
+                (int)(int16_t)LD16(pl + 0x1000u + 1040u), LD16(pl + PL_AIM_YAW));
+        }
+    }
+    prev = pad;
+    if ((int16_t)LD16(pl + 0x1000u + 1040u) <= 49) return true;
+    return fired && now - fire_at < 150u * TICKS_PER_MS;
+}
+
+static uint32_t face_part_value(uint32_t pl) {
+    float dx = g_tp[0] - *(volatile float *)P(pl + PL_POS_X);
+    float dz = g_tp[2] - *(volatile float *)P(pl + PL_POS_Z);
+    return (yaw_bams(dx, dz) - (uint32_t)(((int32_t)S.haim_adj - 10) * 182)) & 0xFFFFu;
+}
+
+static bool r_moving(uint32_t pl) {
+    return (get_pad_bits() & PAD_R) && (int16_t)LD16(pl + 0x1000u + 1040u) > 49 && is_gunner(pl);
+}
+
+// hunter yaw from its own position to the part (plus the horizontal adjust)
+static uint32_t face_part(uint32_t pl) {
+    float dx = g_tp[0] - *(volatile float *)P(pl + PL_POS_X);
+    float dz = g_tp[2] - *(volatile float *)P(pl + PL_POS_Z);
+    uint32_t yaw = (yaw_bams(dx, dz) - (uint32_t)(((int32_t)S.haim_adj - 10) * 182)) & 0xFFFFu;
+    ST32(pl + PL_AIM_YAW, yaw);
+    ST32(pl + PL_FACING, yaw);
+    return yaw;
+}
+
+// Bowgun aim: shots go where the aim camera looks, and that camera sits beside the hunter, so turning the hunter
+// at the part misses. Measure how far the part is from the middle of the camera view and turn by that much;
+// it repeats every update, so it also follows while the hunter walks. Camera: +0x40 eye, +0x50 up, +0x60 target.
+static bool aim_camera_at_target(uint32_t pl) {
+    uint32_t cam = g_cam;
+    if (!cam || LD32(cam + PL_CAM_PLAYER) != pl) return false;
+    if (r_moving(pl)) { relock = 1; return true; }          // handled: leave camera, hunter and pitch alone
+#define CF(o) (*(volatile float *)P(cam + (o)))
+    float ex = CF(0x40u), ey = CF(0x44u), ez = CF(0x48u);
+    float fx = CF(0x60u) - ex, fy = CF(0x64u) - ey, fz = CF(0x68u) - ez;
+    float ux = CF(0x50u), uy = CF(0x54u), uz = CF(0x58u);
+#undef CF
+    float rx = fy * uz - fz * uy, ry = fz * ux - fx * uz, rz = fx * uy - fy * ux;
+    float fl = root(fx * fx + fy * fy + fz * fz), rl = root(rx * rx + ry * ry + rz * rz);
+    if (!(fl > 0.001f && rl > 0.001f)) return false;
+    fx /= fl; fy /= fl; fz /= fl; rx /= rl; ry /= rl; rz /= rl;
+    ux = ry * fz - rz * fy; uy = rz * fx - rx * fz; uz = rx * fy - ry * fx;
+    float dx = g_tp[0] - ex, dy = g_tp[1] - ey, dz = g_tp[2] - ez;
+    float depth = dx * fx + dy * fy + dz * fz;
+    if (!(depth > 1.0f)) return false;                       // behind the camera: let the plain turn handle it
+
+    // left / right: positive = part is right of centre; the D-pad adjust aims that far beside it
+    int32_t err = (int16_t)(uint16_t)yaw_bams(dx * rx + dy * ry + dz * rz, depth) + ((int32_t)S.haim_adj - 10) * 182;
+    int32_t turn = -(err > 6 || err < -6 ? err / 4 : err);   // yaw grows to the left
+    if (aim_mode == 0) {
+        // Bowgun: on firing the game points the hunter along the camera (camera yaw + 180 degrees), so the
+        // camera must run parallel to the line from the hunter to the part, not look at the part itself.
+        int32_t off = (int16_t)(uint16_t)(face_part_value(pl) - 0x8000u - LD16(cam + PL_CAM_YAW));
+        static uint32_t prev;
+        uint32_t pad = get_pad_bits();
+        bool fire = (pad & ~prev & PAD_A) != 0;
+        prev = pad;
+        turn = (fire || relock || (off < 64 && off > -64)) ? off : off / 2;
+        relock = 0;
+    }
+    // The hunter gets its own direction, from where it stands now to the part (not the camera's turn), so a
+    // shot fired after walking still leaves toward the part.
+    uint32_t was = LD16(pl + PL_AIM_YAW);
+    uint32_t yaw = may_face(pl) ? face_part(pl) : was;
+    {
+        static uint32_t at, lines;
+        uint32_t now = counter_low();
+        if (lines < 120u && now - at > 500u * TICKS_PER_MS) {
+            at = now; lines++;
+            DBG("[focus-mode] aimfix pad=%04x stick=%d was=%04x set=%04x cam=%04x err=%d", get_pad_bits(), (int)(int16_t)LD16(pl + 0x1000u + 1040u),
+                was, yaw, LD16(cam + PL_CAM_YAW), (int)err);
+        }
+    }
+    ST32(cam + PL_CAM_YAW, (LD32(cam + PL_CAM_YAW) + (uint32_t)turn) & 0xFFFFu);
+    if (aim_mode == 0) {   // the eased copies of the camera yaw (+0x9e4, +0x9ec) by the same step
+        ST32(cam + 0x9E4u, (LD32(cam + 0x9E4u) + (uint32_t)turn) & 0xFFFFu);
+        ST32(cam + 0x9ECu, (LD32(cam + 0x9ECu) + (uint32_t)turn) & 0xFFFFu);
+    }
+
+    if (!S.vaim_off) {
+        float deg = (float)(int16_t)(uint16_t)yaw_bams(dx * ux + dy * uy + dz * uz, depth) * (360.0f / 65536.0f)
+                    + (float)((int32_t)S.vaim_adj - 10);
+        float cur = *(volatile float *)P(pl + PL_AIM_PITCH);
+        if (cur >= -100.0f && cur <= 100.0f) {
+            cur += deg * 2.5f * 0.25f;                       // about 2.5 pitch units per degree
+            if (cur > 100.0f) cur = 100.0f;
+            if (cur < -100.0f) cur = -100.0f;
+            *(volatile float *)P(pl + PL_AIM_PITCH) = cur;
+            *(volatile float *)P(pl + PL_AIM_PITCH + 4u) = cur;
+        }
+    }
+    return true;
+}
+
+static bool rlock_active(void) { return rlock_seen && counter_low() - rlock_at < 150u * TICKS_PER_MS; }
+static void r_hold_lock(uint32_t pl) {
+    static uint32_t held;
+    uint32_t pad = get_pad_bits(), now = counter_low();
+    bool on = !S.rhold_off && S.dir == 1 && g_has_target && (pad & PAD_R) && is_gunner(pl)
+              && !(aim_seen && now - aim_at < 150u * TICKS_PER_MS);    // the aim hook already handles it
+    if (on && !held) { aim_free = 0; DBG("[focus-mode] R-hold lock"); }
+    held = on;
+    if (!on) return;
+    if ((pad & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT)) && !(pad & PAD_L) && !S.lock_always) aim_free = 1;
+    if (aim_free && !S.lock_always) return;
+    if (aim_camera_at_target(pl)) { rlock_at = now; rlock_seen = 1; }
+}
 
 // aim hook: runs only while the local or a remote hunter is aiming a ranged weapon.
 // With focus on in Monster mode, tilt the aim up / down toward the target (yaw is handled by hook 1 / 2).
 static uint32_t hook_aim(uint32_t pl, uint32_t mode, uint32_t c, uint32_t d) {
+    uint32_t yaw_in = LD16(pl + PL_AIM_YAW);
+    float pitch_in = *(volatile float *)P(pl + PL_AIM_PITCH);
     uint32_t ret = ((Fn4)P(orig_aim))(pl, mode, c, d);
     if (!is_local(pl)) return ret;
+    uint32_t now_aim = counter_low();
+    if (!aim_seen || now_aim - aim_at > 150u * TICKS_PER_MS) aim_free = 0;     // new aim: lock again
+    aim_mode = mode;
     aim_at = counter_low(); aim_seen = 1;                            // "aiming" for the D-pad and yaw adjust
     if (mode != 1 && mode != 2) learn_gunner(pl);
-    static uint32_t logged;
+    static uint32_t logged, modes;
+    if (mode < 32u && !(modes & (1u << mode))) { modes |= 1u << mode; DBG("[focus-mode] aim mode seen: %u", mode); }
     if (!(logged & 1u)) { logged |= 1u; DBG("[focus-mode] aim hook running (mode=%u)", mode); }
     if (S.dir != 1 || mode == 2) return ret;                          // mode 2 = ballista
     if (!g_hud_on || !g_has_target) return ret;
+    {   // Manual aim: the game itself just turned or tilted the aim, or D-pad / left stick is being used.
+        int32_t dy_game = (int16_t)(uint16_t)(LD16(pl + PL_AIM_YAW) - yaw_in);
+        float dp = *(volatile float *)P(pl + PL_AIM_PITCH) - pitch_in;
+        // moving with the left stick is not aiming: keep the lock while the hunter strafes
+        bool moving = (int16_t)LD16(pl + 0x1000u + 1040u) > 49;
+        bool input = (!moving && (dy_game > 16 || dy_game < -16 || dp > 0.5f || dp < -0.5f)) ||
+                     (get_pad_bits() & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT));
+        if (input && !S.lock_always) aim_free = 1;
+        if (aim_free && !S.lock_always) return ret;
+    }
+    if (mode != 1 && aim_camera_at_target(pl)) return ret;     // centre the aim camera on the part
     float dx = g_tp[0] - *(volatile float *)P(pl + PL_POS_X);
     float dz = g_tp[2] - *(volatile float *)P(pl + PL_POS_Z);
     // Left stick pushed: the game moves and turns the hunter freely; the lock pulls back when it is released.
@@ -860,9 +1037,6 @@ static uint32_t hook_aim(uint32_t pl, uint32_t mode, uint32_t c, uint32_t d) {
 // they cannot be told apart by action type; the buttons tell them apart instead.
 //   starts: B pressed      ends: X, A or R pressed, R let go, or back to idle / walking
 // Pad word bits as in MHGURecomp docs/GAME-ACTIONS.md: X 0x1000, A 0x2000, B 0x4000.
-#define PAD_X 0x1000u
-#define PAD_A 0x2000u
-#define PAD_B 0x4000u
 static uint32_t ev_prev, ev_at;
 static bool evading;
 static bool evade_update(uint32_t pl) {
@@ -890,6 +1064,25 @@ static uint32_t hook_b(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     if (LD32(a + PL_PAD_BITS) & 0xC00u) return ret;
     if (evade) { G.facing28 = LD16(a + PL_FACING); turn_vel = 0; return ret; }
     bool gun = is_gunner(a);
+    {   // Charging with R (hammer and others): walking counts as a weapon action, and the game walks the way the
+        // hunter faces. Leave the facing alone while R has been held a moment and the stick is pushed. A fresh
+        // press still turns to the target (spirit combo), and letting R go faces it (release_face).
+        static uint32_t r_since, r_down;
+        uint32_t now = counter_low();
+        if (!(get_pad_bits() & PAD_R)) r_down = 0;
+        else if (!r_down) { r_down = 1; r_since = now; }
+        if (r_down && now - r_since > 250u * TICKS_PER_MS && (int16_t)LD16(a + 0x1000u + 1040u) > 49) {
+            G.facing28 = LD16(a + PL_FACING); turn_vel = 0;
+            return ret;
+        }
+    }
+    if (r_moving(a)) { G.facing28 = LD16(a + PL_FACING); turn_vel = 0; return ret; }
+    if (release_face(a)) return ret;
+    if (rlock_active()) { G.facing28 = may_face(a) ? face_part(a) : LD16(a + PL_FACING); turn_vel = 0; return ret; }
+    if (aim_free && !S.lock_always && aim_seen && counter_low() - aim_at < 150u * TICKS_PER_MS) {
+        G.facing28 = LD16(a + PL_FACING); turn_vel = 0;
+        return ret;
+    }
     if (gun && (get_pad_bits() & PAD_R) && (int16_t)LD16(a + 0x1000u + 1040u) > 49) {   // charging on the move
         G.facing28 = LD16(a + PL_FACING); turn_vel = 0;
         return ret;
@@ -907,7 +1100,8 @@ static uint32_t hook_b(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
         if ((int32_t)v > 49) { G.facing28 = LD16(a + PL_FACING); return ret; }
         write_new = true;
     } else return ret;
-    if (gun && r_snap()) { tmp = G.cam48 & 0xFFFFu; G.facing28 = tmp; turn_vel = 0; }   // shot leaves toward the target
+    // ranged weapons: walking while aiming can count as a weapon action; never steer the walk there
+    if (write_new && gun && !may_face(a)) { G.facing28 = LD16(a + PL_FACING); turn_vel = 0; return ret; }
     if (write_new) { ST32(a + PL_FACING, tmp); ST32(a + 0x1000u + 1184u, tmp); }
     return ret;
 }
@@ -955,6 +1149,7 @@ static bool install(uint32_t base) {                          // 0x39f4
     DBG("[focus-mode] aim hook orig=%08x", orig_aim);
     forge_hook_create((void *)P(base + HK_HUNT_MENU), (void *)hook_menu, (void **)&orig_menu);   // optional
     DBG("[focus-mode] menu hook orig=%08x", orig_menu);
+    DBG("[focus-mode] build v43");
     DBG("[focus-mode] base=%08x origA=%08x origB=%08x origPad=%08x installed=%u", base, G.orig_a, G.orig_b, G.orig_pad, G.installed);
     return G.installed;
 }
@@ -1104,6 +1299,12 @@ static const char INI_DPAD[] =
 static const char INI_HAIM[] =
     "\n; GunnerYawAdjust: -10 to 10 (degrees, + is right).\n"
     "GunnerYawAdjust = ";
+static const char INI_LOCK[] =
+    "\n; GunnerAimLock: Free (moving the aim releases it) or Always.\n"
+    "GunnerAimLock = ";
+static const char INI_RHOLD[] =
+    "\n; GunnerRHoldLock: true or false.\n"
+    "GunnerRHoldLock = ";
 static const char INI_MID7[] =
     "\n; DurationMs: how long one press of the timed focus button keeps focus on (100-60000).\n"
     "DurationMs = ";
@@ -1331,6 +1532,18 @@ static void apply_ini(const char *buf) {
             S.haim_adj = (uint8_t)(neg ? 10u - n : 10u + n);
         }
     }
+    p = find_key(buf, "GunnerAimLock");
+    if (p) {
+        const char *v = skip_value_prefix(p);
+        if (token_eq(v, "Always")) S.lock_always = 1;
+        else if (token_eq(v, "Free")) S.lock_always = 0;
+    }
+    p = find_key(buf, "GunnerRHoldLock");
+    if (p) {
+        const char *v = skip_value_prefix(p);
+        if (token_eq(v, "false")) S.rhold_off = 1;
+        else if (token_eq(v, "true")) S.rhold_off = 0;
+    }
     p = find_key(buf, "DurationMs");
     if (p) {
         uint32_t ms = parse_u(skip_value_prefix(p));
@@ -1405,6 +1618,10 @@ static void write_ini(const char *mp, const char *path) {
     e = scat(e, INI_HAIM);
     if (S.haim_adj < 10) e = scat(e, "-");
     e = utoa(e, (uint32_t)(S.haim_adj < 10 ? 10 - S.haim_adj : S.haim_adj - 10));
+    e = scat(e, INI_LOCK);
+    e = scat(e, S.lock_always ? "Always" : "Free");
+    e = scat(e, INI_RHOLD);
+    e = scat(e, S.rhold_off ? "false" : "true");
     e = scat(e, INI_MID7);
     e = utoa(e, S.ms);
     e = scat(e, "\n");
@@ -1634,7 +1851,7 @@ static int pl_describe_row(void *ud, uint32_t lang, uint32_t row, PurpleRow *out
         out->kind = 0;
         if (row == 22) {
             out->label = "D-Pad Aim Adjust";
-            out->desc  = "Ranged weapons only (after aiming once): aiming or standing still.";
+            out->desc  = "Ranged weapons only (after aiming once): standing still, not aiming.";
             out->choices = SHOW_NAMES; out->choice_count = 2;
         } else {
             out->label = "Part Indicator";
@@ -1648,6 +1865,20 @@ static int pl_describe_row(void *ud, uint32_t lang, uint32_t row, PurpleRow *out
         out->desc  = "While aiming in Monster mode: + right, - left (degrees).";
         out->kind = 0;
         out->choices = ADJ_NAMES; out->choice_count = ADJ_COUNT;
+        return 1;
+    }
+    if (row == 25) {
+        out->desc  = "Free On Input: moving the aim releases the lock until you aim again. Always: keep locking.";
+        out->label = "Gunner: Aim Lock";
+        out->kind = 0;
+        out->choices = LOCK_NAMES; out->choice_count = 2;
+        return 1;
+    }
+    if (row == 26) {
+        out->label = "Gunner: R-Hold Lock";
+        out->desc  = "Lock the camera on the part while R is held (bowgun aim; also bow charge).";
+        out->kind = 0;
+        out->choices = SHOW_NAMES; out->choice_count = 2;
         return 1;
     }
     return 0;
@@ -1671,6 +1902,8 @@ static uint32_t pl_get_row(void *ud, uint32_t row) {
     if (row == 14) return S.note_x - 1u;
     if (row == 20) return !S.vaim_off;
     if (row == 22) return !S.dpad_off;
+    if (row == 25) return S.lock_always;
+    if (row == 26) return !S.rhold_off;
     if (row == 24) return S.haim_adj;
     if (row == 23) return S.ind_always;
     if (row == 21) return S.vaim_adj;
@@ -1740,6 +1973,10 @@ static void pl_set_row(void *ud, uint32_t row, uint32_t val) {
         if (val < 2u) S.note_off = (uint8_t)!val;
     } else if (row == 24) {
         if (val < ADJ_COUNT) S.haim_adj = (uint8_t)val;
+    } else if (row == 26) {
+        if (val < 2u) S.rhold_off = (uint8_t)!val;
+    } else if (row == 25) {
+        if (val < 2u) S.lock_always = (uint8_t)val;
     } else if (row == 22) {
         if (val < 2u) S.dpad_off = (uint8_t)!val;
     } else if (row == 23) {
@@ -1795,12 +2032,14 @@ static const char *pl_format_row(void *ud, uint32_t lang, uint32_t row, uint32_t
     if (row == 22) return (val < 2u) ? SHOW_NAMES[val] : "?";
     if (row == 23) return (val < 2u) ? IND_NAMES[val] : "?";
     if (row == 24) return (val < ADJ_COUNT) ? ADJ_NAMES[val] : "?";
+    if (row == 25) return (val < 2u) ? LOCK_NAMES[val] : "?";
+    if (row == 26) return (val < 2u) ? SHOW_NAMES[val] : "?";
     return "?";
 }
 
 // Menu order and names: related settings sit together. The first column is the setting's row in the
 // pl_*_row functions above, so moving a line here moves it in the menu and nothing else.
-#define MENU_COUNT 25u
+#define MENU_COUNT 27u
 static const struct { uint8_t row; const char *label; } MENU[MENU_COUNT] = {
     {  9, "Focus Direction" },
     {  2, "Manual Focus" },
@@ -1820,6 +2059,8 @@ static const struct { uint8_t row; const char *label; } MENU[MENU_COUNT] = {
     {  7, "Crosshair: Color" },
     {  8, "Crosshair: Opacity" },
     { 20, "Gunner: Vertical Aim" },
+    { 25, "Gunner: Aim Lock" },
+    { 26, "Gunner: R-Hold Lock" },
     { 21, "Gunner: Vertical Adjust" },
     { 24, "Gunner: Horizontal Adjust" },
     { 22, "Gunner: D-Pad Adjust" },
@@ -1829,13 +2070,23 @@ static const struct { uint8_t row; const char *label; } MENU[MENU_COUNT] = {
     { 16, "Notice: Size" }
 };
 static uint32_t menu_row(uint32_t i) { return i < MENU_COUNT ? MENU[i].row : MENU_COUNT; }
+// Settings that only do something with Focus Direction = Monster: greyed out in Camera mode.
+// Rows: part target / switch (11, 12), part icon (17-19, 23), gunner aim (20-22, 24-26).
+static bool monster_only(uint32_t row) {
+    return row == 11 || row == 12 || (row >= 17 && row <= 26);
+}
+static bool greyed(uint32_t row) { return S.dir != 1 && monster_only(row); }
 static int pl_describe(void *ud, uint32_t lang, uint32_t i, PurpleRow *out) {
     int ok = pl_describe_row(ud, lang, menu_row(i), out);
     if (ok && i < MENU_COUNT) out->label = MENU[i].label;
+    if (ok && greyed(menu_row(i))) {
+        out->desc = "Set Focus Direction to Monster to change this.";
+        if (g_purple_api >= 5) out->flags |= PURPLELIB_ROW_DISABLED;
+    }
     return ok;
 }
 static uint32_t pl_get(void *ud, uint32_t i) { return pl_get_row(ud, menu_row(i)); }
-static void pl_set(void *ud, uint32_t i, uint32_t val) { pl_set_row(ud, menu_row(i), val); }
+static void pl_set(void *ud, uint32_t i, uint32_t val) { if (!greyed(menu_row(i))) pl_set_row(ud, menu_row(i), val); }
 static const char *pl_format(void *ud, uint32_t lang, uint32_t i, uint32_t val) { return pl_format_row(ud, lang, menu_row(i), val); }
 
 EXPORT void purplelib_on_register(const PurpleLibReg *reg) {   // 0x3d0c
