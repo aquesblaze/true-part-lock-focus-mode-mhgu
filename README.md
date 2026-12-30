@@ -1,5 +1,7 @@
 # True Focus Mode — MHGU
 
+![True Focus Mode](banner.png)
+
 [Bahasa Indonesia](#bahasa-indonesia) · [English](#english)
 
 ---
