@@ -211,6 +211,29 @@ static volatile uint32_t adj_at, adj_shown, cfg_dirty, mon_at, mon_seen;
 static const char *const IND_NAMES[] = { "Auto Hide", "Always" };
 static uint8_t part_prev;
 void ini_save(void);
+// Moves that the lock must leave alone until their animation ends (FreeMoves in the .ini): weapon action numbers.
+#define FREE_MAX 24u
+static uint16_t free_moves[FREE_MAX];
+static uint32_t free_count;
+static bool free_move(uint32_t pl) {
+    if ((LD16(pl + PL_ACT_ST) & 0x7FFFu) != 16u) return false;
+    uint16_t no = LD16(pl + PL_ACT_NO);
+    if (no == 0x0F8u) return true;       // built in: iai spirit slash (long sword), found from a play log
+    for (uint32_t i = 0; i < free_count; i++) if (free_moves[i] == no) return true;
+    return false;
+}
+static void free_parse(const char *v) {             // "01a, 01b, ..." (hex), to the end of the line
+    free_count = 0;
+    uint32_t n = 0, digits = 0;
+    for (;;) {
+        char c = *v++;
+        int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (d >= 0) { n = n * 16u + (uint32_t)d; digits++; continue; }
+        if (digits && free_count < FREE_MAX) free_moves[free_count++] = (uint16_t)n;
+        n = 0; digits = 0;
+        if (c == 0 || c == '\n' || c == '\r') return;
+    }
+}
 static bool r_moving(uint32_t pl);                   // R held and left stick pushed: focus fully off
 static uint32_t relock;                              // set while off, so the lock snaps back when you stop
 static uint32_t aim_mode;                            // last mode seen by the aim hook (0 = bowgun, 3 = bow)
@@ -810,6 +833,15 @@ static uint32_t hook_a(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
         g_hud_at = now;
     }
     g_hud_on = r;
+    {
+        static uint32_t last, lines;
+        uint32_t st = LD16(pl + PL_ACT_ST) & 0x7FFFu, no = LD16(pl + PL_ACT_NO), key = (st << 16) | no;
+        if (key != last && lines < 600u && !((st == 1u || st == 2u) && no <= 5u)) {
+            lines++;
+            DBG("[focus-mode] MOVE %02x:%03x pad=%04x%s", st, no, get_pad_bits(), free_move(pl) ? " (free)" : "");
+        }
+        last = key;
+    }
     if (r) { r_hold_lock(pl); release_face(pl); }
     return r;
 }
@@ -828,6 +860,7 @@ static bool r_snap(void) { return r_off_seen && counter_low() - r_off_at < 450u 
 static bool release_face(uint32_t pl) {
     if (!r_snap() || !g_hud_on) return false;                                        // focus must be on
     if (aim_seen && counter_low() - aim_at < 150u * TICKS_PER_MS) return false;      // aim mode: hook_aim does it
+    if (free_move(pl)) return false;
     bool gun = is_gunner(pl);
     if (!gun && (LD16(pl + PL_ACT_ST) & 0x7FFFu) != 16u) return false;               // else weapon actions only
     uint32_t yaw = G.cam48;
@@ -1064,6 +1097,7 @@ static uint32_t hook_b(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     if (LD32(a + PL_PAD_BITS) & 0xC00u) return ret;
     if (evade) { G.facing28 = LD16(a + PL_FACING); turn_vel = 0; return ret; }
     bool gun = is_gunner(a);
+    if (free_move(a)) { G.facing28 = LD16(a + PL_FACING); turn_vel = 0; return ret; }
     {   // Charging with R (hammer and others): walking counts as a weapon action, and the game walks the way the
         // hunter faces. Leave the facing alone while R has been held a moment and the stick is pushed. A fresh
         // press still turns to the target (spirit combo), and letting R go faces it (release_face).
@@ -1149,7 +1183,7 @@ static bool install(uint32_t base) {                          // 0x39f4
     DBG("[focus-mode] aim hook orig=%08x", orig_aim);
     forge_hook_create((void *)P(base + HK_HUNT_MENU), (void *)hook_menu, (void **)&orig_menu);   // optional
     DBG("[focus-mode] menu hook orig=%08x", orig_menu);
-    DBG("[focus-mode] build v43");
+    DBG("[focus-mode] build v45");
     DBG("[focus-mode] base=%08x origA=%08x origB=%08x origPad=%08x installed=%u", base, G.orig_a, G.orig_b, G.orig_pad, G.installed);
     return G.installed;
 }
@@ -1305,6 +1339,9 @@ static const char INI_LOCK[] =
 static const char INI_RHOLD[] =
     "\n; GunnerRHoldLock: true or false.\n"
     "GunnerRHoldLock = ";
+static const char INI_FREE[] =
+    "\n; FreeMoves: weapon action numbers (hex, comma separated) that focus must not turn, e.g. 01a, 01b\n"
+    "FreeMoves = ";
 static const char INI_MID7[] =
     "\n; DurationMs: how long one press of the timed focus button keeps focus on (100-60000).\n"
     "DurationMs = ";
@@ -1544,6 +1581,8 @@ static void apply_ini(const char *buf) {
         if (token_eq(v, "false")) S.rhold_off = 1;
         else if (token_eq(v, "true")) S.rhold_off = 0;
     }
+    p = find_key(buf, "FreeMoves");
+    if (p) free_parse(skip_value_prefix(p));
     p = find_key(buf, "DurationMs");
     if (p) {
         uint32_t ms = parse_u(skip_value_prefix(p));
@@ -1622,6 +1661,14 @@ static void write_ini(const char *mp, const char *path) {
     e = scat(e, S.lock_always ? "Always" : "Free");
     e = scat(e, INI_RHOLD);
     e = scat(e, S.rhold_off ? "false" : "true");
+    e = scat(e, INI_FREE);
+    for (uint32_t i = 0; i < free_count; i++) {
+        char t[8]; int k = 0;
+        if (i) { t[k++] = ','; t[k++] = ' '; }
+        for (int sh = 8; sh >= 0; sh -= 4) t[k++] = "0123456789abcdef"[(free_moves[i] >> sh) & 15];
+        t[k] = 0;
+        e = scat(e, t);
+    }
     e = scat(e, INI_MID7);
     e = utoa(e, S.ms);
     e = scat(e, "\n");
